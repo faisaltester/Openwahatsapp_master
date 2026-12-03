@@ -176,16 +176,9 @@ function ChatSidebar({
       {activeTab === 'chats' && (
         <div className="chats-list">
           {chatsTab.loading ? (
-            <div className="chats-list-skeleton" role="status" aria-busy="true" aria-label={t('chats.loadingChats')}>
-              {Array.from({ length: 8 }, (_, i) => (
-                <div key={i} className="chat-skeleton-row">
-                  <span className="chat-skeleton-avatar" />
-                  <span className="chat-skeleton-lines">
-                    <span />
-                    <span />
-                  </span>
-                </div>
-              ))}
+            <div className="chats-list-loading">
+              <Loader2 className="animate-spin" size={24} />
+              <span>{t('chats.loadingChats')}</span>
             </div>
           ) : chatsTab.chats.length === 0 ? (
             <div className="chats-list-empty">

@@ -53,9 +53,7 @@
 }
 
 /* Mobile Responsive: stack as title -> subtitle -> actions */
-/* Use the same breakpoint as the responsive navigation drawer. This prevents
-   wide header actions (for example Chat search) from squeezing the title on tablets. */
-@media (max-width: 1023px) {
+@media (max-width: 768px) {
   .page-header {
     grid-template-columns: 1fr;
     grid-template-areas:

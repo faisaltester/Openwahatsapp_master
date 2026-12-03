@@ -231,7 +231,7 @@ function ChatThread({
               return (
                 <div className="message-location">
                   {thumb && (
-                    <img decoding="async" ref={measureMedia} src={thumb} alt="" onLoad={onMediaLoad} className="chat-location-media" />
+                    <img ref={measureMedia} src={thumb} alt="" onLoad={onMediaLoad} className="chat-location-media" />
                   )}
                   <span className="message-media-omitted">📍 {t('chats.media.location')}</span>
                 </div>
@@ -280,7 +280,7 @@ function ChatThread({
               case 'sticker':
                 return (
                   <div className="message-media-image">
-                    <img decoding="async"
+                    <img
                       src={mediaSrc}
                       alt={mediaInfo.filename || t('chats.media.image')}
                       className="chat-image-media"

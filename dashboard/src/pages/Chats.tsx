@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect, useDeferredValue } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Trans, useTranslation } from 'react-i18next';
@@ -116,15 +116,16 @@ const statusFontStyle = (font?: number): { fontFamily?: string; fontWeight?: num
 
 export function Chats() {
   const { t } = useTranslation();
-  useDocumentTitle(t('nav.chats'));
-  const { error: showErrorToast, warning: showWarningToast } = useToast();
   const location = useLocation();
   const navigate = useNavigate();
+  useDocumentTitle(t('nav.chats'));
+  const { error: showErrorToast, warning: showWarningToast } = useToast();
 
   // Sessions list & active session
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
   const [loadingSessions, setLoadingSessions] = useState<boolean>(true);
+  const pendingSupportChatRef = useRef<{ sessionId: string; chatId: string } | null>(null);
 
   // Chats list
   const [chats, setChats] = useState<Chat[]>([]);
@@ -134,11 +135,6 @@ export function Chats() {
   // Selected chat & message history
   const [activeChat, setActiveChat] = useState<Chat | null>(null);
   const [activeChannel, setActiveChannel] = useState<Channel | null>(null);
-  // Open one conversation when a session first loads. This avoids spending most of the desktop
-  // workspace on an empty placeholder, while the ref preserves the user's explicit Back-to-list
-  // choice after that first automatic selection.
-  const autoOpenedSessionRef = useRef<string | null>(null);
-  const pendingSupportChatRef = useRef<{ sessionId: string; chatId: string } | null>(null);
   // Only the contact id is state — the open group is derived from groupedStatuses at render, so a
   // refetch (window focus, post-compose) flows straight into the open viewer instead of leaving it
   // pinned to the snapshot captured at click time. A group that disappears (all items expired)
@@ -274,22 +270,7 @@ export function Chats() {
   const activePhoneText =
     activePhoneDisplay ?? (resolvedPhoneQ.data ? formatPhoneForDisplay(resolvedPhoneQ.data) : null);
 
-  useEffect(() => {
-    if (
-      !selectedSessionId ||
-      activeTab !== 'chats' ||
-      chats.length === 0 ||
-      activeChat ||
-      pendingSupportChatRef.current ||
-      autoOpenedSessionRef.current === selectedSessionId
-    ) {
-      return;
-    }
-
-    autoOpenedSessionRef.current = selectedSessionId;
-    setActiveChat(chats[0]);
-  }, [selectedSessionId, activeTab, chats, activeChat]);
-
+  // 1. Fetch available connected sessions on mount
   useEffect(() => {
     const routeState = location.state as { supportSessionId?: string; supportChatId?: string } | null;
     if (routeState?.supportSessionId && routeState.supportChatId) {
@@ -297,7 +278,6 @@ export function Chats() {
     }
   }, [location.state]);
 
-  // 1. Fetch available connected sessions on mount
   useEffect(() => {
     const loadSessions = async () => {
       try {
@@ -319,25 +299,19 @@ export function Chats() {
   }, [t, showErrorToast]);
 
   // 2. Fetch chats when active session changes
-  // Monotonic request id: a slow response for a session the user already switched away from must
-  // not overwrite the newer session's list (or clear its loading state early).
-  const chatsRequestRef = useRef(0);
   const loadChats = useCallback(
     async (sessionId: string) => {
       if (!sessionId) return;
-      const requestId = ++chatsRequestRef.current;
       try {
         setLoadingChats(true);
         const data = await sessionApi.getChats(sessionId);
-        if (requestId !== chatsRequestRef.current) return;
         const sorted = [...data].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
         setChats(sorted);
       } catch (err) {
-        if (requestId !== chatsRequestRef.current) return;
         showErrorToast(t('chats.errors.loadChats'), err instanceof Error ? err.message : undefined);
         setChats([]);
       } finally {
-        if (requestId === chatsRequestRef.current) setLoadingChats(false);
+        setLoadingChats(false);
       }
     },
     [t, showErrorToast],
@@ -816,14 +790,11 @@ export function Chats() {
   // One search box drives all three tabs; each matches on its own fields. Plain consts (not useMemo)
   // because chats/channelsQuery.data/statusesQuery.data are already stable, query-cached references,
   // so re-filtering on every render is cheap. See utils/chatFilters for the two status orderings.
-  // Deferred so typing stays responsive on large lists: the input updates immediately while the
-  // (memoized) filtering re-runs at lower priority instead of on every keystroke's urgent render.
-  const deferredSearch = useDeferredValue(searchQuery);
-  const filteredChats = useMemo(() => filterChats(chats, deferredSearch), [chats, deferredSearch]);
+  const filteredChats = filterChats(chats, searchQuery);
   // The channels zero-state ("not subscribed to any channels") stays keyed on the UNFILTERED list
   // below, so a non-matching search renders an empty list rather than claiming there are none.
-  const filteredChannels = filterChannels(channelsQuery.data ?? [], deferredSearch);
-  const groupedStatuses: ContactStatusGroup[] = groupStatusesByContact(statusesQuery.data ?? [], deferredSearch);
+  const filteredChannels = filterChannels(channelsQuery.data ?? [], searchQuery);
+  const groupedStatuses: ContactStatusGroup[] = groupStatusesByContact(statusesQuery.data ?? [], searchQuery);
 
   // The open status group, derived — see the activeStatusContactId declaration.
   const activeStatusGroup = activeStatusContactId

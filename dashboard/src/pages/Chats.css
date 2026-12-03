@@ -1,22 +1,10 @@
 .chats-page {
-  padding: 1.25rem 2rem 2rem;
+  padding: 2rem;
   width: 100%;
-  /* Do not cap this parent: the page header plus a fixed-height chat panel used to make flex
-     shrink the panel, leaving only a couple of visible chat rows and a large unused area. */
-  min-height: 100dvh;
+  height: calc(100vh - 4rem);
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-}
-
-/* Chats has no page-level CTA, so its compact title block should not consume a large strip above
-   the conversation workspace. The global search remains aligned on the same row at desktop sizes. */
-.chats-page .page-header {
-  margin-bottom: 0.75rem;
-}
-
-.chats-page .page-header__subtitle {
-  margin-top: 0.25rem;
 }
 
 .chats-page .chats-layout {
@@ -27,17 +15,15 @@
   border-radius: 16px;
   overflow: hidden;
   box-shadow: var(--shadow-md, 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06));
-  height: calc(100dvh - 12rem);
-  min-height: 420px;
-  margin-top: 0.75rem;
+  height: calc(100vh - 12rem);
+  margin-top: 1rem;
 }
 
 /* =============================================================================
    SIDEBAR: Left Column
    ============================================================================= */
 .chats-page .chats-sidebar {
-  /* Let the conversation list use meaningful desktop space while preserving room for the thread. */
-  width: clamp(360px, 35%, 440px);
+  width: 320px;
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -46,11 +32,11 @@
 }
 
 .chats-page .sidebar-header-box {
-  padding: 0.875rem 1rem;
+  padding: 1.25rem;
   border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 0.625rem;
+  gap: 1rem;
 }
 
 .chats-page .session-select-group {
@@ -178,7 +164,7 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.75rem 1rem;
+  padding: 1rem 1.25rem;
   border-bottom: 1px solid var(--border);
   cursor: pointer;
   transition: background 0.15s ease;
@@ -263,7 +249,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 260px;
+  max-width: 180px;
 }
 
 .chats-page .chat-item-snippet .no-message {
@@ -892,23 +878,15 @@
 /* =============================================================================
    RESPONSIVENESS
    ============================================================================= */
-/* Layout switches to the navigation drawer at 1024px (Layout.tsx). Match that
-   breakpoint here so the chat list and open conversation never compete for a
-   narrow tablet-width panel. */
-@media (max-width: 1023px) {
+@media (max-width: 768px) {
   .chats-page {
     padding: 1rem;
-    /* The app shell reserves 56px for the fixed mobile/tablet header. Keeping
-       this page within the remaining dynamic viewport height makes the header,
-       conversation and composer all visible without a clipped second pane. */
-    height: calc(100dvh - 56px);
-    min-height: 0;
+    height: auto;
   }
 
   .chats-page .chats-layout {
     flex-direction: column;
-    height: auto;
-    min-height: 0;
+    height: calc(100vh - 7rem);
   }
 
   /* Single-pane on mobile: the list and the open conversation each take the full panel
@@ -941,7 +919,7 @@
   }
 }
 
-/* Between the old mobile breakpoint and 889px the two-pane layout leaves the room narrower than the
+/* Between the mobile breakpoint and 889px the two-pane layout leaves the room narrower than the
    composer's 244px minimum, so the send button fell outside the panel's clip with no scrollbar to
    recover it. In that band the panes swap one at a time instead, the way they already do on a phone.
    Bounded on both sides on purpose: at 768px and below the mobile shell owns the layout, and from 890px
@@ -949,7 +927,7 @@
    moves if the composer's own minimum does. Keyed to the navigation as well as the viewport, because
    that arithmetic only holds while the nav is expanded; collapsed it already fits and none of this
    should apply. `.main-content.expanded` is Layout's class for the COLLAPSED nav. */
-@media (min-width: 1024px) and (max-width: 1220px) {
+@media (min-width: 769px) and (max-width: 889px) {
   .main-content:not(.expanded) .chats-page .chats-layout {
     flex-direction: column;
   }
@@ -1597,37 +1575,3 @@
   color: var(--text-muted);
   margin-top: 0.375rem;
 }
-
-/* Perf: skip layout/paint for off-screen sidebar rows on large chat lists. */
-.chats-page .chat-item-card { content-visibility: auto; contain-intrinsic-size: auto 72px; }
-
-/* Chat list loading skeleton */
-.chats-page .chats-list-skeleton { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.5rem; }
-.chats-page .chat-skeleton-row { display: flex; align-items: center; gap: 0.75rem; padding: 0.6rem 0.5rem; }
-.chats-page .chat-skeleton-avatar,
-.chats-page .chat-skeleton-lines > span {
-  background: linear-gradient(90deg, var(--bg-light) 25%, var(--border) 50%, var(--bg-light) 75%);
-  background-size: 200% 100%;
-  animation: chat-skeleton-shimmer 1.2s ease-in-out infinite;
-}
-.chats-page .chat-skeleton-avatar { width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0; }
-.chats-page .chat-skeleton-lines { flex: 1; display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
-.chats-page .chat-skeleton-lines > span { display: block; height: 10px; border-radius: 4px; width: 70%; }
-.chats-page .chat-skeleton-lines > span + span { width: 45%; }
-@keyframes chat-skeleton-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
-@media (prefers-reduced-motion: reduce) { .chats-page .chat-skeleton-avatar, .chats-page .chat-skeleton-lines > span { animation: none; } }
-
-/* WhatsApp-Web-style fixed workspace: the page is exactly one viewport tall and never scrolls;
-   only the chat list and the message pane scroll. Root cause of the stray full-page scrollbar was
-   `min-height: 100dvh` + padding + a guessed `calc(100dvh - 12rem)` panel height overflowing the
-   viewport. Flex sizing with min-height: 0 replaces the guess. */
-@media (min-width: 1024px) {
-  .chats-page { height: 100dvh; min-height: 0; overflow: hidden; padding-top: 1rem; padding-bottom: 1rem; }
-  .chats-page .chats-layout { flex: 1 1 auto; height: auto; min-height: 0; }
-}
-.chats-page .chats-sidebar,
-.chats-page .chats-room,
-.chats-page .room-container { min-height: 0; overflow: hidden; }
-.chats-page .chats-list,
-.chats-page .room-messages { min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; }
-.chats-page .room-container > :not(.room-messages) { flex-shrink: 0; }

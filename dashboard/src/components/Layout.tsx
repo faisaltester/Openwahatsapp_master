@@ -24,11 +24,13 @@ import {
   UsersRound,
   Bot,
   CreditCard,
+  Palette,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { type UserRole } from '../hooks/useRole';
 import { languageOptions, resolveSupportedLanguage, rtlLanguages, type SupportedLanguage } from '../i18n';
 import { healthApi } from '../services/api';
+import { useBranding } from '../hooks/useBranding';
 import './Layout.css';
 
 interface LayoutProps {
@@ -51,12 +53,10 @@ const allNavItems = [
   { to: '/plugins', icon: Puzzle, key: 'plugins' as const, adminOnly: true },
   { to: '/ai-support', icon: Bot, key: 'aiSupport' as const, adminOnly: true, label: 'AI Support' },
   { to: '/logs', icon: FileText, key: 'logs' as const, adminOnly: false },
+  { to: '/branding', icon: Palette, key: 'branding' as const, adminOnly: true, label: 'Branding' },
 ];
 
 const themeIcons = { light: Sun, dark: Moon, system: Monitor };
-// Keep enough horizontal room for the content-heavy pages (Chats, Infrastructure, Logs, etc.).
-// At tablet widths the navigation becomes a drawer instead of squeezing the page beside a sidebar.
-const NAV_DRAWER_BREAKPOINT = 1024;
 
 export function Layout({ onLogout, userRole }: LayoutProps) {
   const { t, i18n } = useTranslation();
@@ -68,16 +68,17 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
-  const [isMobile, setIsMobile] = useState(window.innerWidth < NAV_DRAWER_BREAKPOINT);
+  const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
   // Show the build-time version immediately, then replace it with the live running version from the
   // backend so a stale-built bundle can't display the wrong number. Falls back silently on error.
   const [version, setVersion] = useState(__APP_VERSION__);
+  const brand = useBranding(`v${version}`);
   const [isLanguageMenuOpen, setIsLanguageMenuOpen] = useState(false);
   const languageMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleResize = () => {
-      const mobile = window.innerWidth < NAV_DRAWER_BREAKPOINT;
+      const mobile = window.innerWidth < 768;
       setIsMobile(mobile);
       if (!mobile) setIsMobileOpen(false);
     };
@@ -102,7 +103,6 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
 
   const handleNavClick = () => {
     if (isMobile) setIsMobileOpen(false);
-    setIsLanguageMenuOpen(false);
   };
 
   useEffect(() => {
@@ -151,8 +151,8 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
             {isMobileOpen ? <X size={24} /> : <Menu size={24} />}
           </button>
           <div className="mobile-brand">
-            <img src="/openwa_logo.webp" alt="OpenWA" className="sidebar-logo" />
-            <span className="brand-name">{t('common.appName')}</span>
+            <img src={brand.logo} alt={brand.appName} className="sidebar-logo" />
+            <span className="brand-name">{brand.appName}</span>
           </div>
           <div style={{ width: 40 }} />
         </header>
@@ -164,11 +164,11 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
         className={`sidebar ${isCollapsed ? 'collapsed' : ''} ${isMobile ? 'mobile' : ''} ${isMobileOpen ? 'open' : ''}`}
       >
         <div className="sidebar-header">
-          <img src="/openwa_logo.webp" alt="OpenWA" className="sidebar-logo" />
+          <img src={brand.logo} alt={brand.appName} className="sidebar-logo" />
           {!isCollapsed && (
             <div className="sidebar-brand">
-              <span className="brand-name">{t('common.appName')}</span>
-              <span className="brand-version">v{version}</span>
+              <span className="brand-name">{brand.appName}</span>
+              {brand.version && <span className="brand-version">{brand.version}</span>}
             </div>
           )}
         </div>
@@ -196,7 +196,7 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
 
         <nav className="sidebar-nav">
           {navItems.map(({ to, icon: Icon, key }) => {
-            const label = t(`nav.${key}`, { defaultValue: key === 'aiSupport' ? 'AI Support' : key === 'panelUsers' ? 'Panel Users' : key === 'credits' ? 'Credits' : key });
+            const label = t(`nav.${key}`, { defaultValue: key === 'aiSupport' ? 'AI Support' : key === 'panelUsers' ? 'Panel Users' : key === 'credits' ? 'Credits' : key === 'branding' ? 'Branding' : key });
             return (
               <NavLink
                 key={to}

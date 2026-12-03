@@ -129,7 +129,7 @@ class BulkMessageItemDto {
 class BulkMessageOptionsDto {
   @ApiPropertyOptional({
     description: 'Delay between messages in ms.',
-    default: 5000,
+    default: 3000,
     minimum: 1000,
     maximum: 60000,
   })

@@ -24,20 +24,19 @@ if (-not (Test-Path $DataDir)) {
 }
 
 function Test-PortListening ([int]$Port) {
-    $client = [System.Net.Sockets.TcpClient]::new()
     try {
-        # Get-NetTCPConnection can return stale or incomplete results for loopback
-        # listeners. Probe the address the services actually expose instead.
-        $connect = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
-        if (-not $connect.AsyncWaitHandle.WaitOne(2000)) {
-            return $false
-        }
-        $client.EndConnect($connect)
-        return $true
+        $conn = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+        if ($null -ne $conn) { return $true }
+    } catch {}
+    # The Windows TCP table does not always list a live listener; confirm with a real connect.
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $task = $client.ConnectAsync('127.0.0.1', $Port)
+        return ($task.Wait(1000) -and $client.Connected)
     } catch {
         return $false
     } finally {
-        $client.Dispose()
+        $client.Close()
     }
 }
 
@@ -52,64 +51,6 @@ function Get-ProcessByPort ([int]$Port) {
     return $null
 }
 
-function Get-ProcessDescription ($Process) {
-    if (-not $Process) { return 'unknown process' }
-    try {
-        $commandLine = (Get-CimInstance Win32_Process -Filter "ProcessId = $($Process.Id)" -ErrorAction Stop).CommandLine
-        if ($commandLine) { return "PID $($Process.Id) ($commandLine)" }
-    } catch {}
-    return "PID $($Process.Id) ($($Process.ProcessName))"
-}
-
-function Show-RecentLog ([string]$Path) {
-    if (Test-Path $Path) {
-        Get-Content -Path $Path -Tail 20 -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Host "     $_" -ForegroundColor DarkGray }
-    }
-}
-
-function Test-ApiReady {
-    try {
-        $health = Invoke-RestMethod -Uri "http://127.0.0.1:2785/api/health/ready" -TimeoutSec 2 -ErrorAction Stop
-        return $health.status -eq 'ok'
-    } catch {
-        return $false
-    }
-}
-
-function Test-HttpOk ([string]$Url) {
-    try {
-        $response = Invoke-WebRequest -Uri $Url -TimeoutSec 2 -UseBasicParsing -ErrorAction Stop
-        return $response.StatusCode -ge 200 -and $response.StatusCode -lt 400
-    } catch {
-        return $false
-    }
-}
-
-function Wait-ForService ([string]$Name, [scriptblock]$IsReady, $Process, [int]$TimeoutSeconds, [string]$ErrorLog) {
-    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-    $nextProgressAt = 5
-    while ($stopwatch.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
-        if (& $IsReady) { return $true }
-
-        if ($Process -and $Process.HasExited) {
-            Write-Error "$Name exited with code $($Process.ExitCode). Recent error output:"
-            Show-RecentLog $ErrorLog
-            return $false
-        }
-
-        if ($stopwatch.Elapsed.TotalSeconds -ge $nextProgressAt) {
-            Write-Host (" [..] {0} is still starting ({1}s / {2}s)..." -f $Name, [int]$stopwatch.Elapsed.TotalSeconds, $TimeoutSeconds) -ForegroundColor DarkGray
-            $nextProgressAt += 5
-        }
-        Start-Sleep -Milliseconds 500
-    }
-
-    Write-Error "$Name did not become ready within $TimeoutSeconds seconds. Recent error output:"
-    Show-RecentLog $ErrorLog
-    return $false
-}
-
 function Start-Services {
     Write-Host ""
     Write-Host "==================================================" -ForegroundColor Cyan
@@ -118,21 +59,9 @@ function Start-Services {
 
     # 1. Start OpenWA Backend API (Port 2785)
     if (Test-PortListening 2785) {
-        if (Test-ApiReady) {
-            Write-Host " [OK] OpenWA API Gateway already active and healthy on port 2785." -ForegroundColor Green
-        } else {
-            $owner = Get-ProcessByPort 2785
-            Write-Error "Port 2785 is occupied but is not a healthy OpenWA gateway: $(Get-ProcessDescription $owner)"
-            Write-Host "     Stop the conflicting process, then run START-SOFTWARE.bat again." -ForegroundColor Yellow
-            exit 1
-        }
+        Write-Host " [OK] OpenWA API Gateway already active on port 2785." -ForegroundColor Green
     } else {
         Write-Host " [..] Starting OpenWA API Gateway (Port 2785)..." -ForegroundColor Yellow
-        $cacheDir = Join-Path $DataDir "node-compile-cache"
-        New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
-        # Persist V8's compile cache between launches. This is especially valuable on Windows,
-        # where loading the large production bundle can otherwise dominate a cold start.
-        $env:NODE_COMPILE_CACHE = $cacheDir
         $apiParams = @{
             FilePath = "node.exe"
             ArgumentList = "`"$(Join-Path $RootDir 'dist\main.js')`""
@@ -141,33 +70,37 @@ function Start-Services {
             RedirectStandardError = $ApiErr
             WindowStyle = "Hidden"
         }
+        $env:NODE_COMPILE_CACHE = Join-Path $DataDir "node-compile-cache"
         $existingApi = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
             Where-Object { $_.CommandLine -like "*$RootDir*dist*main.js*" }
-        $apiProcess = $null
-        if ($existingApi) {
-            $apiProcess = Get-Process -Id $existingApi[0].ProcessId -ErrorAction SilentlyContinue
-            Write-Host " [..] Waiting for the existing OpenWA API process (PID $($existingApi[0].ProcessId))..." -ForegroundColor DarkGray
-        } else {
-            $apiProcess = Start-Process @apiParams -PassThru
+        if (-not $existingApi) { Start-Process @apiParams }
+
+        # Wait for cold module loading before exposing the dashboard.
+        $waitCount = 0
+        while (-not (Test-PortListening 2785) -and $waitCount -lt 300) {
+            Start-Sleep -Seconds 1
+            $waitCount++
         }
 
-        if (Wait-ForService "OpenWA API Gateway" ${function:Test-ApiReady} $apiProcess 90 $ApiErr) {
-            Write-Host " [OK] OpenWA API Gateway is healthy on port 2785." -ForegroundColor Green
+        if (Test-PortListening 2785) {
+            Write-Host " [OK] OpenWA API Gateway is now listening on port 2785." -ForegroundColor Green
         } else {
-            Write-Host "     Full logs: data\service-api.log and data\service-api-err.log" -ForegroundColor Yellow
+            Write-Error "API startup timed out. Check data\service-api.log."
             exit 1
         }
     }
 
+    try {
+        $health = Invoke-RestMethod -Uri "http://127.0.0.1:2785/api/health/ready" -TimeoutSec 10
+        if ($health.status -ne 'ok') { throw 'API health check failed' }
+    } catch {
+        Write-Error "API is not healthy: $_"
+        exit 1
+    }
+
     # 2. Serve the prebuilt Dashboard and embedded Bulk workspace (Port 2886)
     if (Test-PortListening 2886) {
-        if (Test-HttpOk "http://127.0.0.1:2886/") {
-            Write-Host " [OK] Core Dashboard already active and healthy on port 2886." -ForegroundColor Green
-        } else {
-            $owner = Get-ProcessByPort 2886
-            Write-Error "Port 2886 is occupied but is not serving the OpenWA dashboard: $(Get-ProcessDescription $owner)"
-            exit 1
-        }
+        Write-Host " [OK] Core Dashboard already active on port 2886." -ForegroundColor Green
     } else {
         Write-Host " [..] Starting Core Dashboard (Port 2886)..." -ForegroundColor Yellow
         $viteBin = Join-Path $RootDir "dashboard\node_modules\vite\bin\vite.js"
@@ -185,11 +118,17 @@ function Start-Services {
             RedirectStandardError = $DashErr
             WindowStyle = "Hidden"
         }
-        $dashProcess = Start-Process @dashParams -PassThru
-        if (Wait-ForService "Core Dashboard" { Test-HttpOk "http://127.0.0.1:2886/" } $dashProcess 45 $DashErr) {
+        Start-Process @dashParams
+        # Vite preview can take several seconds on a cold start; poll instead of a fixed 2s sleep.
+        $dashWait = 0
+        while (-not (Test-PortListening 2886) -and $dashWait -lt 60) {
+            Start-Sleep -Seconds 1
+            $dashWait++
+        }
+        if (Test-PortListening 2886) {
             Write-Host " [OK] Core Dashboard live on http://127.0.0.1:2886/" -ForegroundColor Green
         } else {
-            Write-Host "     Full logs: data\service-dashboard.log and data\service-dashboard-err.log" -ForegroundColor Yellow
+            Write-Error "Dashboard failed to start. Check data\service-dashboard-err.log."
             exit 1
         }
     }
@@ -197,7 +136,7 @@ function Start-Services {
     Write-Host ""
     Write-Host "All OpenWA components are ready!" -ForegroundColor Cyan
     Write-Host " -> OpenWA Core Dashboard:   http://127.0.0.1:2886/" -ForegroundColor White
-    Write-Host " -> Bulk Campaign Workspace: http://127.0.0.1:2886/bulk-campaign" -ForegroundColor White
+    Write-Host " -> Bulk Campaign Workspace: http://127.0.0.1:2886/bulk/" -ForegroundColor White
     Write-Host " -> OpenWA API Gateway Docs: http://127.0.0.1:2785/api/docs" -ForegroundColor White
     Write-Host "==================================================" -ForegroundColor Cyan
     Write-Host ""
@@ -215,6 +154,15 @@ function Stop-Services {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
         }
     }
+
+    # Also stop OpenWA node processes that are alive but no longer own their port
+    # (otherwise Start-Services sees them as "existing" and never relaunches).
+    Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
+        Where-Object { $_.CommandLine -like "*$RootDir*dist*main.js*" -or $_.CommandLine -like "*$RootDir*vite*preview*2886*" } |
+        ForEach-Object {
+            Write-Host " Stopping orphaned process PID $($_.ProcessId)..." -ForegroundColor Gray
+            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        }
 
     Start-Sleep -Seconds 1
     Write-Host "[OK] All OpenWA services stopped." -ForegroundColor Green

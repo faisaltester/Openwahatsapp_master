@@ -82,18 +82,3 @@ _docs/
 .superpowers/
 # TypeScript incremental build cache (tsc writes this at repo root under the TS6 build config)
 *.tsbuildinfo
-
-# Release artifacts and backups (rebuildable or too large for Git; keep locally)
-release/
-*.zip
-*.rar
-*.7z
-# Bundled tunnel clients (download separately; see COMPLETE-PROJECT-AND-DEPLOYMENT-GUIDE.md)
-scripts/cloudflared.exe
-scripts/ngrok.exe
-# Compiled setup wizard (built from installer/SetupWizard.cs; SETUP-WIZARD.bat runs it locally)
-/OpenWA-Setup.exe
-/Setup.exe
-# Local agent/tool files
-.vizzer/
-AGENTS.md

@@ -3,8 +3,6 @@ import {
   Logger,
   BadRequestException,
   NotFoundException,
-  ConflictException,
-  HttpException,
   Optional,
   OnApplicationBootstrap,
 } from '@nestjs/common';
@@ -37,7 +35,6 @@ import { SsrfBlockedError, SSRF_BLOCKED_CLIENT_MESSAGE } from '../../common/secu
 import { renderTemplate } from '../../common/utils/template-render';
 import { IWhatsAppEngine, MessageResult } from '../../engine/interfaces/whatsapp-engine.interface';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
-import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 
 // Type definitions for bulk message content
 interface BulkMessageContent {
@@ -74,9 +71,6 @@ export function resolveFinalBatchStatus(
  * policy 429s from engine refusals; ordinary errors keep their (non-sensitive) message.
  */
 export function sanitizeBatchError(error: unknown): { code: string; message: string } {
-  if (isAccountRestrictionError(error)) {
-    return { code: SEND_HALTED, message: error instanceof Error ? error.message : String(error) };
-  }
   if (error instanceof SsrfBlockedError) {
     return { code: 'SEND_BLOCKED', message: SSRF_BLOCKED_CLIENT_MESSAGE };
   }
@@ -97,49 +91,11 @@ export function resolveMaxConcurrentBatches(): number {
   return resolveNonNegativeIntEnv(process.env.BULK_MAX_CONCURRENT_BATCHES, DEFAULT_MAX_CONCURRENT_BATCHES); // 0 = unlimited
 }
 
-/** Result code on the item that halted a batch (account refused/restricted, or repeated failures). */
-export const SEND_HALTED = 'SEND_HALTED';
-
-// Error text WhatsApp / the engines surface when the ACCOUNT (not one recipient) is refused,
-// rate-limited or restricted. Continuing to send after one of these is what escalates a temporary
-// restriction into a ban, so the batch stops instead of working through the rest of the list.
-const ACCOUNT_RESTRICTION_PATTERN =
-  /rate-overlimit|not-authorized|forbidden|banned|restricted|logged ?out|account.*(blocked|suspended)|connection closed/i;
-
-/** True for an engine failure that says the account is refused/restricted or disconnected. */
-export function isAccountRestrictionError(error: unknown): boolean {
-  if (isPacingLimitedError(error)) return false; // our own policy refusal: the engine was never asked
-  if (error instanceof SsrfBlockedError) return false;
-  if (error instanceof EngineRefusedError) return true;
-  if (error instanceof HttpException) {
-    // 401/403: refused; 429: WhatsApp-side rate limit; 503: engine/session not connected.
-    if ([401, 403, 429, 503].includes(error.getStatus())) return true;
-  }
-  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-  return ACCOUNT_RESTRICTION_PATTERN.test(message);
-}
-
-/** Batches allowed to run at once on ONE session (0 = unlimited). Default 1: delays only space
- *  messages inside a batch, so parallel batches on one number multiply its real send rate. */
-export function resolveMaxConcurrentBatchesPerSession(): number {
-  return resolveNonNegativeIntEnv(process.env.BULK_MAX_CONCURRENT_BATCHES_PER_SESSION, 1);
-}
-
-/** Consecutive failed engine sends after which a batch halts regardless of stopOnError (0 = off). */
-export function resolveMaxConsecutiveFailures(): number {
-  return resolveNonNegativeIntEnv(process.env.BULK_MAX_CONSECUTIVE_FAILURES, 3);
-}
-
-/** Upper bound on the exponential back-off applied to the inter-message delay after failures. */
-const MAX_BACKOFF_DELAY_MS = 5 * 60_000;
-
 /** Per-run state threaded through the executeBatch pipeline stages (was local/closure state). */
 interface BatchExecutionState {
   results: BatchMessageResult[];
   stoppedOnError: boolean;
   cancelledByDb: boolean;
-  /** Consecutive failed engine sends; drives the back-off and the consecutive-failure halt. */
-  consecutiveFailures?: number;
 }
 
 @Injectable()
@@ -147,7 +103,6 @@ export class BulkMessageService implements OnApplicationBootstrap {
   private readonly logger = new Logger(BulkMessageService.name);
   private readonly processingBatches = new Map<string, boolean>(); // Track active batches for cancellation
   private inFlightBatches = 0; // count of batches currently in processBatch (memory bound, see cap above)
-  private readonly inFlightBySession = new Map<string, number>(); // per-session in-flight batch count
 
   constructor(
     @InjectRepository(MessageBatch, 'data')
@@ -276,14 +231,8 @@ export class BulkMessageService implements OnApplicationBootstrap {
     if (maxConcurrentBatches > 0 && this.inFlightBatches >= maxConcurrentBatches) {
       throw new BadRequestException(`Too many bulk batches in progress (max ${maxConcurrentBatches}); retry shortly`);
     }
-    const perSessionCap = resolveMaxConcurrentBatchesPerSession();
-    if (perSessionCap > 0 && (this.inFlightBySession.get(sessionId) ?? 0) >= perSessionCap) {
-      throw new ConflictException(
-        `A bulk batch is already running on session '${sessionId}'; wait for it to finish or cancel it first`,
-      );
-    }
     const options = {
-      delayBetweenMessages: dto.options?.delayBetweenMessages ?? 5000,
+      delayBetweenMessages: dto.options?.delayBetweenMessages ?? 3000,
       randomizeDelay: dto.options?.randomizeDelay ?? true,
       stopOnError: dto.options?.stopOnError ?? false,
     };
@@ -310,12 +259,10 @@ export class BulkMessageService implements OnApplicationBootstrap {
     // Reserve synchronously in the same turn as the cap check. There is deliberately no await between
     // them, so a burst cannot all observe the same stale count and overshoot the ceiling.
     this.inFlightBatches++;
-    this.adjustSessionInFlight(sessionId, 1);
     try {
       await this.batchRepository.save(batch);
     } catch (error) {
       this.inFlightBatches--;
-      this.adjustSessionInFlight(sessionId, -1);
       throw error;
     }
     this.logger.log(
@@ -326,7 +273,7 @@ export class BulkMessageService implements OnApplicationBootstrap {
     );
 
     // Start processing asynchronously
-    this.processBatch(batch.id, true, sessionId).catch(err => {
+    this.processBatch(batch.id, true).catch(err => {
       this.logger.error(`Batch ${batchId} processing error: ${String(err)}`);
     });
 
@@ -395,13 +342,7 @@ export class BulkMessageService implements OnApplicationBootstrap {
     return batch;
   }
 
-  private adjustSessionInFlight(sessionId: string, delta: number): void {
-    const next = (this.inFlightBySession.get(sessionId) ?? 0) + delta;
-    if (next > 0) this.inFlightBySession.set(sessionId, next);
-    else this.inFlightBySession.delete(sessionId);
-  }
-
-  private async processBatch(batchDbId: string, reserved = false, sessionId?: string): Promise<void> {
+  private async processBatch(batchDbId: string, reserved = false): Promise<void> {
     let batch: MessageBatch | null = null;
     // Always release the in-flight marker on every exit path (engine-not-found early return, a thrown
     // save/send, or normal completion) — otherwise the map leaks an entry per such batch.
@@ -419,7 +360,6 @@ export class BulkMessageService implements OnApplicationBootstrap {
       await this.executeBatch(batch);
     } finally {
       if (reserved) this.inFlightBatches--;
-      if (reserved && sessionId) this.adjustSessionInFlight(sessionId, -1);
       if (batch) this.processingBatches.delete(batch.id);
     }
   }
@@ -569,11 +509,9 @@ export class BulkMessageService implements OnApplicationBootstrap {
         if (countsTowardSendBreaker(engineError)) {
           this.pacing.recordSendFailure(batch.sessionId);
         }
-        state.consecutiveFailures = (state.consecutiveFailures ?? 0) + 1;
         throw engineError;
       }
       this.pacing.recordSendSuccess(batch.sessionId);
-      state.consecutiveFailures = 0;
 
       result.status = BatchMessageStatus.SENT;
       result.messageId = messageResult.id;
@@ -610,23 +548,7 @@ export class BulkMessageService implements OnApplicationBootstrap {
 
       this.logger.warn(`Batch ${batch.batchId}: Failed message ${i + 1} to ${msg.chatId}: ${sanitized.message}`);
 
-      // Halt regardless of stopOnError when WhatsApp refused/restricted the account, the session
-      // dropped, or the engine kept failing: sending on through the list is what turns a warning
-      // into a ban. The batch ends FAILED; the remaining items stay pending (never sent).
-      const maxConsecutive = resolveMaxConsecutiveFailures();
-      const restricted = isAccountRestrictionError(error);
-      const tooManyFailures = maxConsecutive > 0 && (state.consecutiveFailures ?? 0) >= maxConsecutive;
-      if (restricted || tooManyFailures) {
-        this.logger.error(
-          `Batch ${batch.batchId} HALTED at item ${i + 1}/${batch.messages.length} on session ${batch.sessionId}: ` +
-            (restricted
-              ? `WhatsApp refused/restricted the send or the session is not connected (${sanitized.message})`
-              : `${state.consecutiveFailures} consecutive send failures`) +
-            `. ${batch.messages.length - i - 1} message(s) left unsent.`,
-        );
-        if (!restricted) result.error = { code: SEND_HALTED, message: sanitized.message };
-      }
-      if (batch.options.stopOnError || restricted || tooManyFailures) {
+      if (batch.options.stopOnError) {
         batch.status = BatchStatus.FAILED;
         state.stoppedOnError = true;
         results.push(result);
@@ -657,11 +579,8 @@ export class BulkMessageService implements OnApplicationBootstrap {
 
     // Delay before next message (except for last)
     if (i < batch.messages.length - 1 && this.processingBatches.get(batch.id)) {
-      // Exponential back-off after consecutive engine failures (base delay x 2^failures, capped).
-      const failures = state.consecutiveFailures ?? 0;
-      const base = this.calculateDelay(batch.options);
-      const delay = failures > 0 ? Math.min(base * 2 ** failures, Math.max(base, MAX_BACKOFF_DELAY_MS)) : base;
-      await this.sleepUnlessCancelled(batch.id, delay);
+      const delay = this.calculateDelay(batch.options);
+      await setTimeout(delay);
     }
     return true;
   }
@@ -887,16 +806,6 @@ export class BulkMessageService implements OnApplicationBootstrap {
         });
       default:
         return Promise.reject(new Error(`Unsupported message type: ${type}`));
-    }
-  }
-
-  /** Sleep in short slices so a cancel issued during a long (back-off) delay takes effect promptly. */
-  private async sleepUnlessCancelled(batchId: string, ms: number): Promise<void> {
-    let remaining = ms;
-    while (remaining > 0 && this.processingBatches.get(batchId)) {
-      const step = Math.min(1000, remaining);
-      await setTimeout(step);
-      remaining -= step;
     }
   }
 
